@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import mimetypes
 import os
 import shlex
@@ -142,6 +143,28 @@ class Main(Star):
             dsh_home=str(self._cfg("dsh_home", "") or ""),
             default_cwd=str(self._cfg("default_cwd", "") or ""),
         )
+
+    def _timeout_for_preset(self, preset: str) -> float:
+        """按会话预设覆盖命令超时（前台等待预算）。
+
+        ``preset_timeouts`` 形如 ``{"deep-ptc": 1800}``；未命中的预设回落到
+        ``command_timeout``。超时只停止本地轮询，DSH 侧任务继续运行。
+        """
+        base = float(self._cfg("command_timeout", 600))
+        mapping = self._cfg("preset_timeouts", {"deep-ptc": 1800})
+        if isinstance(mapping, str):
+            try:
+                mapping = json.loads(mapping)
+            except ValueError:
+                logger.warning("preset_timeouts 不是合法 JSON，已回落到 command_timeout")
+                return base
+        if not preset or not isinstance(mapping, dict):
+            return base
+        try:
+            seconds = float(mapping.get(preset))
+        except (TypeError, ValueError):
+            return base
+        return seconds if seconds > 0 else base
 
     # ---------------- DSH 事件桥（授权请求） ----------------
 
@@ -338,6 +361,7 @@ class Main(Star):
         async with aiohttp.ClientSession() as http_session:
             session_id = await self._session_for_chat(event, client, http_session)
             options = await self._load_session_options(event)
+            client.timeout = self._timeout_for_preset(options.get("agent_preset", ""))
             if prompt_mode == "queue":
                 await client.wait_idle(http_session, session_id)
             baseline = await client.cursor(http_session, session_id)
